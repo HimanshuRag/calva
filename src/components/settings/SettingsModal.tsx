@@ -1,3 +1,5 @@
+import {pending} from '../../lib/outbox';
+import {preview} from '../../lib/importPreview';
 import React, { useRef, useState } from 'react';
 import {
   CheckCircle2,
@@ -45,6 +47,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
   } = useApp();
   const accentStyle = ACCENT_CLASSES[accent];
 
+  type Profile={serverUrl:string;username:string};
+  const [profiles,setProfiles]=useState<Profile[]>(()=>{
+    try { return JSON.parse(localStorage.getItem('calva-profiles') || '[]'); } catch { return []; }
+  });
   const [mode, setMode] = useState<'local' | 'dav'>(davConfig.mode);
   const [serverUrl, setServerUrl] = useState(davConfig.serverUrl);
   const [username, setUsername] = useState(davConfig.username);
@@ -53,6 +59,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const icsInputRef = useRef<HTMLInputElement>(null);
 
+  React.useEffect(()=>{ if(!isOpen) setPassword(''); },[isOpen]);
   if (!isOpen) return null;
 
   const handleConnect = async (e: React.FormEvent) => {
@@ -60,12 +67,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
     setConnecting(true);
     setStatusMsg(null);
     try {
+      if(mode==='dav'){
+        const url=new URL(serverUrl);
+        if(url.username || url.password || url.search || url.hash || !['http:','https:'].includes(url.protocol)){
+          setStatusMsg('Use an HTTP(S) server URL without embedded credentials, query or fragment.'); return;
+        }
+      }
       await connectDavServer({
         mode,
         serverUrl: serverUrl.trim(),
         username: username.trim(),
         password,
       });
+      if(mode==='dav'){
+        const profile={serverUrl:serverUrl.trim(),username:username.trim()};
+        const updated=[profile,...profiles.filter(p=>p.serverUrl!==profile.serverUrl || p.username!==profile.username)];
+        setProfiles(updated);
+        localStorage.setItem('calva-profiles',JSON.stringify(updated));
+      }
+      setPassword('');
       setStatusMsg(mode === 'dav' ? 'Connected & synced successfully!' : 'Switched to local mode.');
     } catch {
       // syncError is populated in context
@@ -75,7 +95,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
   };
 
   const handleExportIcs = () => {
-    const combined = events.map(serializeEventToIcs).join('\r\n');
+    const combined = events.filter(e=>!e.recurrenceId).map(serializeEventToIcs).join('\r\n');
     const blob = new Blob([combined], { type: 'text/calendar;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -88,11 +108,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
   const handleImportIcs = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    try {
     const text = await file.text();
     const parsed = parseIcsEvents(text, calendars[0]?.id || 'personal');
-    if (parsed.length > 0) {
-      await importEvents(parsed);
-      setStatusMsg(`Imported ${parsed.length} event(s).`);
+    const masters=parsed.filter(e=>!e.recurrenceId);
+    const fresh=preview(events,masters,e=>[e.id]);
+    const summary=fresh.length+' new events or series. '+(masters.length-fresh.length)+' matching IDs skipped.';
+    setStatusMsg(summary);
+    if (fresh.length && window.confirm(summary+' Import into '+(calendars[0]?.name || 'local calendar')+'?')) {
+      await importEvents(fresh);
+      setStatusMsg('Imported '+fresh.length+' events or series.');
+    }
+    } catch(err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Import failed.');
     }
     e.target.value = '';
   };
@@ -190,6 +218,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
               </button>
             </div>
 
+            {davConfig.mode==='dav' && pending(davConfig).length>0 && <details className="text-sm">
+              <summary>Review pending changes ({pending(davConfig).length})</summary>
+              {pending(davConfig).map(key=>{
+                const data=JSON.parse(localStorage.getItem(key)!);
+                return <div key={key} className="my-2 rounded border p-2">
+                  <span>{data.remove?'Delete':'Save'} · {data.item.fullName || data.item.title}</span>
+                  <a className="mx-3 underline" href={'data:application/json;charset=utf-8,'+encodeURIComponent(JSON.stringify(data,null,2))} download="calva-change.json">Export</a>
+                  <button type="button" disabled={connecting} onClick={()=>{
+                    if(!window.confirm('Discard this queued change? Sync again to restore the server copy.')) return;
+                    localStorage.removeItem(key);
+                    window.dispatchEvent(new Event('calva-pending'));
+                    setStatusMsg('Discarded. Sync to reload server data.');
+                  }}>Discard</button>
+                </div>;
+              })}
+            </details>}
+            {mode==='dav' && profiles.length>0 && <div className="flex flex-wrap gap-2 text-xs">
+              {profiles.map((p,i)=><button key={i} type="button" className="rounded-lg border p-2" onClick={()=>{
+                setServerUrl(p.serverUrl);setUsername(p.username);setPassword('');
+              }}>{p.username} · {p.serverUrl}</button>)}
+              <button type="button" onClick={()=>{setProfiles([]);localStorage.removeItem('calva-profiles');}}>Forget shortcuts</button>
+            </div>}
             <form onSubmit={handleConnect} className="space-y-3">
               {mode === 'dav' && (
                 <>
@@ -218,7 +268,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                     <input
                       type="password"
                       required
-                      placeholder="Password / App Token"
+                      placeholder="App password (this session only)"
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       className="rounded-xl border border-slate-200 px-3 py-2 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800"
@@ -280,7 +330,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
               <button
                 type="button"
                 onClick={() => {
+                  if(!window.confirm('Replace all local calendars and contacts with sample data? Export first to keep them.')) return;
                   resetDemoData();
+                  setPassword('');
                   setMode('local');
                   setStatusMsg('Demo data restored.');
                 }}
