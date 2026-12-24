@@ -79,7 +79,14 @@ async function handleProxy(req, res) {
       return sendJson(res, 400, { error: 'Only http and https protocols are allowed' });
     }
 
-    const forwardHeaders = { ...(payload.headers || {}) };
+    const permitted=(process.env.DAV_ORIGINS || '').split(',').map(s=>s.trim()).filter(Boolean);
+    if(parsed.username || parsed.password || (permitted.length && !permitted.includes(parsed.origin)))
+      return sendJson(res,403,{error:'DAV origin not permitted'});
+    const forwardHeaders = {};
+    for(const [name,value] of Object.entries(payload.headers || {})){
+      if(['content-type','depth','if-match','if-none-match'].includes(name.toLowerCase()))
+        forwardHeaders[name]=value;
+    }
     if (username || password) {
       const token = Buffer.from(`${username}:${password}`).toString('base64');
       forwardHeaders['Authorization'] = `Basic ${token}`;
@@ -88,6 +95,8 @@ async function handleProxy(req, res) {
     const upstream = await fetch(parsed.toString(), {
       method,
       headers: forwardHeaders,
+      redirect:'error',
+      signal:AbortSignal.timeout(30000),
       body: payload.body && method !== 'GET' && method !== 'HEAD' ? payload.body : undefined,
     });
 
