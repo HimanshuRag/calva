@@ -7,6 +7,7 @@ services:
     environment:
       - PORT=8080
       - HOST=0.0.0.0
+      - DAV_ORIGINS=${DAV_ORIGINS:-}
     restart: unless-stopped
 
   # Optional: Pair Calva with Radicale for a complete, ultra-lightweight CalDAV/CardDAV stack

@@ -8,6 +8,34 @@
 
 ---
 
+## What's new in the reliability beta
+
+| Area | Upgrade |
+| --- | --- |
+| Calendar | Named time zones follow daylight saving. A moved recurrence keeps its UID and saves in one request. Ordinal weekdays, BYMONTH and BYSETPOS support patterns such as the last weekday of each month. |
+| Data preservation | Renaming records retains unedited properties such as guests, reminders and contact photo references. Import previews skip likely duplicates. |
+| Offline edits | Saves and deletes queue separately by server and username. Repeated edits replace the same pending draft. A version conflict stops replay. |
+| Accounts | Save shortcuts for multiple servers and usernames. One account is active at a time. Passwords stay in memory and legacy stored passwords are cleared on startup. |
+| Everyday use | Calendar shortcuts, a duplicate contact filter, delete confirmations and storage warnings. |
+| Hosting | Optional origin restrictions, same-origin discovery checks, request timeouts and disabled proxy redirects. |
+
+### Verification
+
+The production build and 28 automated tests passed locally. Chromium tests at 1440 × 900, 390 × 844 and 360 × 800 covered creating an event, reloading, searching contacts and opening settings. A separate test staged an offline appointment against a cached test profile and verified it after reload. The small screens were emulated. DAV write and conflict tests use simulated responses.
+
+The [CI workflow](.github/workflows/check.yml) is configured for pushes and pull requests. Live Radicale and Baïkal interoperability, physical phones, the Docker image and an independent security review remain unverified.
+
+### Working offline and switching accounts
+
+1. Connect in **Settings & Sync** using the final server URL. After reloading, reconnect with your app password.
+2. When the browser reports offline or credentials are absent, edits are staged in this browser. Keep browser storage intact. A failure during an online request can still require manual retry.
+3. Coming back online with an active session triggers replay. Manual sync or reconnect also retries. If a conflict stops replay, open **Review pending changes**, export the draft before discarding it, sync the latest server copy and reapply the desired fields. JSON exports are for reference.
+4. To switch accounts, select a saved shortcut and enter its password. Forgetting shortcuts does not erase pending work. Use a separate browser profile on shared devices.
+
+### Deployment
+
+Set **DAV_ORIGINS** to a comma-separated list of exact server origins, for example **https://dav.example.org,http://radicale:5232**. Leaving it empty permits arbitrary HTTP(S) origins. Restrict access to the entire service with an authenticated reverse proxy and run it on a trusted network.
+
 ## Why We Built Calva
 
 People who want to leave Google Calendar and Google Contacts for a self-hosted setup usually hit the same wall:
@@ -16,7 +44,7 @@ People who want to leave Google Calendar and Google Contacts for a self-hosted s
 - **Lightweight CalDAV/CardDAV backends** like **Radicale** and **Baïkal** are fast, reliable, and easy to run—but they lack a polished, modern web UI for daily use.
 - **Existing standalone web frontends** often feel dated, miss mobile responsiveness, or struggle with drag-and-drop scheduling and recurring events (`RRULE`).
 
-**Calva** solves this by focusing exclusively on an **excellent Calendar & Contacts UX**—a fast, responsive, offline-capable PWA with a tiny zero-dependency Node.js proxy so it connects cleanly to any standard CalDAV/CardDAV server.
+**Calva** solves this by focusing exclusively on an **excellent Calendar & Contacts UX**—a fast, responsive, offline-capable PWA with a tiny zero-dependency Node.js proxy for connecting to CalDAV/CardDAV servers.
 
 ---
 
@@ -40,15 +68,35 @@ People who want to leave Google Calendar and Google Contacts for a self-hosted s
 
 ---
 
+## Beta testing
+
+Try local mode or a disposable address book and calendar first. Back up the original resources before connecting personal data. The automated suite uses fixtures and simulated DAV responses. The server list below is a test plan.
+
+### Everyday controls
+
+Use **C** to create an event, **T** for today, **M**, **W**, **D** or **A** to switch views, and **/** to focus the desktop event filter. Shortcuts pause while typing.
+
+In Contacts, choose **Possible duplicates** to review shared identifiers, phone numbers or email addresses. Shared family numbers can produce false matches. Import previews skip likely matches without merging or deleting existing contacts. Calendar imports skip known UIDs. Imports write one resource at a time and can partially complete.
+
+### Data and sync
+
+- Passwords stay in the current application session. Reconnect after reloading. Cached events, contacts, raw records, account name and server URL remain in browser storage. Use a trusted browser profile.
+- Local mode works without a DAV server. Queued edits require a connection and active credentials to reach the server. If a version changed, sync and review before reapplying edits. A server that omits ETags may require a refresh or prevent edits.
+- Imported IANA time zones use the browser time-zone database. VTIMEZONE aliases with a recognized X-LIC-LOCATION are supported. Arbitrary custom transition definitions and some recurrence rules remain unsupported. Do not rely on unsupported series for scheduling.
+- Renaming a meeting preserves unedited properties such as attendees and alarms. A single occurrence is stored in its parent resource. Calva does not send meeting invitations.
+- Keep the service behind authenticated access on a trusted network. The bundled proxy is not designed for anonymous public hosting.
+
+See [the verification checklist](CONTRIBUTING.md) for release tests.
+
 ## Compatible Backends
 
 | Server | Protocol | Status |
 | :--- | :--- | :--- |
-| **Radicale** | CalDAV + CardDAV | Supported |
-| **Baïkal** | CalDAV + CardDAV | Supported |
-| **SabreDAV** | CalDAV + CardDAV | Supported |
-| **Nextcloud** | CalDAV + CardDAV | Supported |
-| **Cyrus IMAP** | CalDAV + CardDAV | Supported |
+| **Radicale** | CalDAV + CardDAV | Awaiting live verification |
+| **Baïkal** | CalDAV + CardDAV | Awaiting live verification |
+| **SabreDAV** | CalDAV + CardDAV | Awaiting live verification |
+| **Nextcloud** | CalDAV + CardDAV | Awaiting live verification |
+| **Cyrus IMAP** | CalDAV + CardDAV | Awaiting live verification |
 | **Local / Offline Mode** | Browser Storage + PWA | Built-in |
 
 ---
