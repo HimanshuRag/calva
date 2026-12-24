@@ -1,0 +1,20 @@
+services:
+  calva:
+    build: .
+    container_name: calva
+    ports:
+      - "8080:8080"
+    environment:
+      - PORT=8080
+      - HOST=0.0.0.0
+    restart: unless-stopped
+
+  # Optional: Pair Calva with Radicale for a complete, ultra-lightweight CalDAV/CardDAV stack
+  # radicale:
+  #   image: tomsquest/docker-radicale:latest
+  #   container_name: radicale
+  #   ports:
+  #     - "5232:5232"
+  #   volumes:
+  #     - ./radicale-data:/data
+  #   restart: unless-stopped
