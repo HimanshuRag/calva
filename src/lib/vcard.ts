@@ -1,3 +1,4 @@
+import {patchRecord,wire} from './preserve';
 import type { Contact, ContactEmail, ContactPhone } from '../types';
 import { unfoldIcs, escapeIcsText, unescapeIcsText } from './ics';
 
@@ -26,11 +27,14 @@ export function parseVCards(
   const lines = unfoldIcs(rawVcf);
   const contacts: Contact[] = [];
   let inCard = false;
+  let record:string[]=[];
   let current: Contact | null = null;
 
   for (const line of lines) {
+    record.push(line);
     if (line.toUpperCase() === 'BEGIN:VCARD') {
       inCard = true;
+      record=[line];
       current = {
         id: crypto.randomUUID(),
         addressBookId,
@@ -49,6 +53,7 @@ export function parseVCards(
         if (!current.fullName) {
           current.fullName = [current.firstName, current.lastName].filter(Boolean).join(' ') || 'Unnamed Contact';
         }
+        current.rawVCard=record.join("\r\n");
         contacts.push(current);
       }
       inCard = false;
@@ -178,7 +183,13 @@ export function serializeContactToVCard(contact: Contact): string {
   }
 
   lines.push(`REV:${new Date().toISOString()}`, 'END:VCARD');
-  return lines.join('\r\n') + '\r\n';
+  if (contact.rawVCard) {
+    const [prev]=parseVCards(contact.rawVCard,contact.addressBookId);
+    if (!prev) throw new Error('Invalid original contact');
+    const before=serializeContactToVCard({...prev,rawVCard:undefined});
+    return wire(patchRecord(unfoldIcs(contact.rawVCard),unfoldIcs(before).join('\n'),lines.join('\n'),'VCARD'));
+  }
+  return wire(lines);
 }
 
 /** Serialize multiple contacts into a single .vcf bundle for export. */

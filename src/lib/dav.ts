@@ -18,6 +18,7 @@ interface ProxyResponse {
 }
 
 async function davRequest(opts: ProxyRequestOptions): Promise<ProxyResponse> {
+  if (!opts.password) throw new Error('Reconnect in Settings & Sync before editing server data.');
   const res = await fetch('/api/proxy', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -29,15 +30,16 @@ async function davRequest(opts: ProxyRequestOptions): Promise<ProxyResponse> {
     throw new Error(`Proxy error (${res.status}): ${errText}`);
   }
 
-  return res.json();
+  const response:ProxyResponse = await res.json();
+  if(response.status===412) throw new Error('Server version changed. Sync and review before retrying.');
+  return response;
 }
 
 function resolveHref(baseUrl: string, href: string): string {
-  try {
-    return new URL(href, baseUrl).toString();
-  } catch {
-    return href;
-  }
+  const resolved=new URL(href,baseUrl);
+  if(resolved.origin!==new URL(baseUrl).origin || resolved.username || resolved.password)
+    throw new Error('DAV discovery returned a different origin. Connect directly to the final server.');
+  return resolved.toString();
 }
 
 function getElementsByLocalName(parent: Element | Document, localName: string): Element[] {
@@ -75,6 +77,8 @@ export interface MultistatusItem {
 export function parseMultistatusXml(xmlText: string, baseUrl: string): MultistatusItem[] {
   const parser = new DOMParser();
   const doc = parser.parseFromString(xmlText, 'application/xml');
+  if(doc.querySelector('parsererror') || doc.documentElement.localName!=='multistatus')
+    throw new Error('Invalid DAV response. Previous data retained.');
   const responses = getElementsByLocalName(doc, 'response');
 
   return responses.map((resp) => {
@@ -214,6 +218,7 @@ export async function fetchDavCollections(
     body: COLLECTIONS_PROPFIND,
   });
 
+  if(calRes.status<200 || calRes.status>=300) throw new Error('Calendar discovery failed.');
   const calItems = calRes.status >= 200 && calRes.status < 300 ? parseMultistatusXml(calRes.body, calHome) : [];
   const calendars: CalendarSource[] = [];
   const addressBooks: AddressBook[] = [];
@@ -248,6 +253,7 @@ export async function fetchDavCollections(
       headers: { Depth: '1', 'Content-Type': 'application/xml; charset=utf-8' },
       body: COLLECTIONS_PROPFIND,
     });
+    if(cardRes.status<200 || cardRes.status>=300) throw new Error('Contact discovery failed.');
     const cardItems =
       cardRes.status >= 200 && cardRes.status < 300 ? parseMultistatusXml(cardRes.body, cardHome) : [];
     for (const item of cardItems) {
@@ -319,6 +325,8 @@ export async function saveDavEvent(
   const headers: Record<string, string> = {
     'Content-Type': 'text/calendar; charset=utf-8',
   };
+  if (event.url && !event.etag) throw new Error('Missing version. Sync before updating.');
+  if (!event.url) headers['If-None-Match']='*';
   if (event.etag) {
     headers['If-Match'] = `"${event.etag}"`;
   }
@@ -337,7 +345,7 @@ export async function saveDavEvent(
   }
 
   const newEtag = res.headers['etag']?.replace(/^"|"$/g, '');
-  return { ...event, url: targetUrl, etag: newEtag };
+  return { ...event, rawIcs: icsBody, url: targetUrl, etag: newEtag };
 }
 
 /** Delete an event or contact from a CalDAV/CardDAV server. */
@@ -347,6 +355,7 @@ export async function deleteDavResource(
   etag?: string
 ): Promise<void> {
   const headers: Record<string, string> = {};
+  if (!etag) throw new Error('Missing version. Sync before deleting.');
   if (etag) {
     headers['If-Match'] = `"${etag}"`;
   }
@@ -393,7 +402,9 @@ export async function fetchDavContacts(
   const contacts: Contact[] = [];
   for (const item of items) {
     if (item.addressData) {
-      contacts.push(...parseVCards(item.addressData, addressBook.id, item.href, item.etag));
+      const cards=parseVCards(item.addressData,addressBook.id,item.href,item.etag);
+      if(cards.length!==1) throw new Error('Expected one contact per server resource.');
+      contacts.push(cards[0]);
     }
   }
   return contacts;
@@ -413,6 +424,8 @@ export async function saveDavContact(
   const headers: Record<string, string> = {
     'Content-Type': 'text/vcard; charset=utf-8',
   };
+  if (contact.url && !contact.etag) throw new Error('Missing version. Sync before updating.');
+  if (!contact.url) headers['If-None-Match']='*';
   if (contact.etag) {
     headers['If-Match'] = `"${contact.etag}"`;
   }
@@ -431,5 +444,5 @@ export async function saveDavContact(
   }
 
   const newEtag = res.headers['etag']?.replace(/^"|"$/g, '');
-  return { ...contact, url: targetUrl, etag: newEtag };
+  return { ...contact, rawVCard: vcfBody, url: targetUrl, etag: newEtag };
 }
