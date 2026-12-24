@@ -9,6 +9,8 @@ export interface RecurrenceRule {
   freq: RecurrenceFreq;
   interval: number;
   byDay?: string[]; // e.g. ['MO', 'WE', 'FR']
+  byMonth?: number[];
+  bySetPos?: number[];
   byMonthDay?: number[];
   count?: number;
   until?: string; // ISO date string
@@ -35,9 +37,12 @@ export interface CalendarEvent {
   allDay: boolean;
   rrule?: RecurrenceRule;
   exdates?: string[]; // ISO date/datetime strings excluded from recurrence
+  overridden?: string[];
   recurrenceId?: string; // For detached single-instance overrides
   etag?: string;
   url?: string; // CalDAV resource URL
+  timeZone?: string;
+  floating?: boolean;
   rawIcs?: string;
   updatedAt?: string;
 }
@@ -75,6 +80,7 @@ export interface Contact {
   website?: string;
   notes?: string;
   groups: string[];
+  rawVCard?: string;
   favorite?: boolean;
   etag?: string;
   url?: string;
