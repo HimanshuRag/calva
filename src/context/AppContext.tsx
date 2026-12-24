@@ -1,3 +1,5 @@
+import {enqueue,flush,pending} from '../lib/outbox';
+import {editInstance,parseIcsEvents,serializeEventToIcs} from '../lib/ics';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type {
   AccentColor,
@@ -49,7 +51,7 @@ function saveJson(key: string, value: unknown): void {
   try {
     localStorage.setItem(key, JSON.stringify(value));
   } catch {
-    // Ignore storage quota or SSR errors
+    window.dispatchEvent(new Event('calva-storage-error'));
   }
 }
 
@@ -136,6 +138,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
 
+  const [storageFailed,setStorageFailed]=useState(false);
+  useEffect(()=>{
+    const warn=()=>setStorageFailed(true);
+    window.addEventListener('calva-storage-error',warn);
+    return ()=>window.removeEventListener('calva-storage-error',warn);
+  },[]);
   const [calendars, setCalendars] = useState<CalendarSource[]>(() =>
     loadJson(STORAGE_KEYS.calendars, DEMO_CALENDARS)
   );
@@ -149,33 +157,47 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     loadJson(STORAGE_KEYS.contacts, DEMO_CONTACTS)
   );
   const [davConfig, setDavConfig] = useState<DavConnectionConfig>(() =>
-    loadJson(STORAGE_KEYS.config, {
+    ({...loadJson<DavConnectionConfig>(STORAGE_KEYS.config, {
       mode: 'local',
       serverUrl: '',
       username: '',
       password: '',
-    })
+    }),password:''})
   );
+
+  // Keep the local workspace separate when connecting or switching servers.
+  const localKey=(name:string)=>'calva_local_'+name;
+  const restoreLocal=()=>{
+    setCalendars(loadJson(localKey('calendars'),DEMO_CALENDARS));
+    setEvents(loadJson(localKey('events'),createDemoEvents()));
+    setAddressBooks(loadJson(localKey('addressBooks'),DEMO_ADDRESS_BOOKS));
+    setContacts(loadJson(localKey('contacts'),DEMO_CONTACTS));
+  };
 
   // Persist state to localStorage for instant offline availability
   useEffect(() => {
+    if(davConfig.mode==='local') saveJson(localKey('calendars'),calendars);
     saveJson(STORAGE_KEYS.calendars, calendars);
-  }, [calendars]);
+  }, [calendars,davConfig.mode]);
 
   useEffect(() => {
+    if(davConfig.mode==='local') saveJson(localKey('events'),events);
     saveJson(STORAGE_KEYS.events, events);
-  }, [events]);
+  }, [events,davConfig.mode]);
 
   useEffect(() => {
+    if(davConfig.mode==='local') saveJson(localKey('addressBooks'),addressBooks);
     saveJson(STORAGE_KEYS.addressBooks, addressBooks);
-  }, [addressBooks]);
+  }, [addressBooks,davConfig.mode]);
 
   useEffect(() => {
+    if(davConfig.mode==='local') saveJson(localKey('contacts'),contacts);
     saveJson(STORAGE_KEYS.contacts, contacts);
-  }, [contacts]);
+  }, [contacts,davConfig.mode]);
 
   useEffect(() => {
-    saveJson(STORAGE_KEYS.config, davConfig);
+    try { localStorage.removeItem(STORAGE_KEYS.config); } catch { setStorageFailed(true); }
+    saveJson(STORAGE_KEYS.config, {...davConfig,password:''});
   }, [davConfig]);
 
   useEffect(() => {
@@ -235,16 +257,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setSyncError(null);
     try {
       const { calendars: remoteCals, addressBooks: remoteBooks } = await fetchDavCollections(cfg);
-      if (remoteCals.length > 0) {
-        setCalendars(remoteCals);
-        const allEvents = (await Promise.all(remoteCals.map((c) => fetchDavEvents(cfg, c)))).flat();
-        setEvents(allEvents);
-      }
-      if (remoteBooks.length > 0) {
-        setAddressBooks(remoteBooks);
-        const allContacts = (await Promise.all(remoteBooks.map((b) => fetchDavContacts(cfg, b)))).flat();
-        setContacts(allContacts);
-      }
+      if(!remoteCals.length && !remoteBooks.length) throw new Error('No accessible collections found.');
+      await flush(cfg,remoteCals,remoteBooks);
+      const [allEvents,allContacts]=await Promise.all([
+        Promise.all(remoteCals.map(c=>fetchDavEvents(cfg,c))),
+        Promise.all(remoteBooks.map(b=>fetchDavContacts(cfg,b)))
+      ]);
+      // Commit the snapshot only after both protocols have finished.
+      setCalendars(remoteCals);
+      setEvents(allEvents.flat());
+      setAddressBooks(remoteBooks);
+      setContacts(allContacts.flat());
       setDavConfig({ ...cfg, lastSyncedAt: new Date().toISOString() });
     } catch (err) {
       setSyncError(err instanceof Error ? err.message : 'Sync failed');
@@ -257,7 +280,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const connectDavServer = useCallback(
     async (config: DavConnectionConfig) => {
       if (config.mode === 'local') {
-        setDavConfig(config);
+        if(davConfig.mode==='dav') restoreLocal();
+        setDavConfig({mode:'local',serverUrl:'',username:'',password:''});
         setSyncError(null);
         return;
       }
@@ -273,115 +297,91 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         throw err;
       }
     },
-    [syncWithConfig]
+    [syncWithConfig,davConfig.mode]
   );
 
   const syncNow = useCallback(async () => {
     await syncWithConfig(davConfig);
   }, [davConfig, syncWithConfig]);
 
-  const saveEvent = useCallback(
-    async (
-      updatedEvent: CalendarEvent,
-      scope: RecurringScope = 'all',
-      originalOccurrenceStart?: Date
-    ) => {
-      const cal = calendars.find((c) => c.id === updatedEvent.calendarId) || calendars[0];
+  useEffect(()=>{
+    const resume=()=>{
+      if(davConfig.mode==='dav' && davConfig.password && !isSyncing && pending(davConfig).length)
+        void syncNow().catch(()=>{}); // syncError is shown alongside the pending count
+    };
+    window.addEventListener('online',resume);
+    return ()=>window.removeEventListener('online',resume);
+  },[davConfig,isSyncing,syncNow]);
 
-      // Handle single-occurrence edit of a recurring series
-      if (scope === 'single' && updatedEvent.rrule && originalOccurrenceStart) {
-        const parentEvent = events.find((e) => e.id === updatedEvent.id);
-        if (parentEvent) {
-          const exIso = originalOccurrenceStart.toISOString();
-          const updatedParent: CalendarEvent = {
-            ...parentEvent,
-            exdates: [...(parentEvent.exdates || []), exIso],
-          };
-          const detachedEvent: CalendarEvent = {
-            ...updatedEvent,
-            id: `${updatedEvent.id}-exc-${Date.now()}`,
-            rrule: undefined,
-            exdates: undefined,
-            url: undefined,
-            etag: undefined,
-          };
+  const commitEvent = useCallback(async (event:CalendarEvent) => {
+    const cal=calendars.find(c=>c.id===event.calendarId);
+    if(!cal || cal.readOnly) throw new Error('Choose a writable calendar.');
+    if(davConfig.mode==='dav' && !cal.url) throw new Error('Choose a server calendar.');
+    if(isSyncing) throw new Error('Wait for sync to finish.');
+    const queue=davConfig.mode==='dav' && (!navigator.onLine || !davConfig.password || pending(davConfig).length>0);
+    const saved=davConfig.mode==='dav' && !queue ? await saveDavEvent(davConfig,cal,event) : event;
+    const raw=serializeEventToIcs(saved);
+    const records=parseIcsEvents(raw,saved.calendarId,saved.url,saved.etag);
+    if(queue) enqueue(davConfig,{kind:'calendar',item:{...saved,rawIcs:raw}});
+    setEvents(prev=>[...prev.filter(e=>e.id!==saved.id || e.calendarId!==saved.calendarId),...records]);
+  },[calendars,davConfig,isSyncing]);
 
-          let savedParent = updatedParent;
-          let savedDetached = detachedEvent;
-          if (davConfig.mode === 'dav' && cal?.url) {
-            savedParent = await saveDavEvent(davConfig, cal, updatedParent);
-            savedDetached = await saveDavEvent(davConfig, cal, detachedEvent);
-          }
+  const saveEvent = useCallback(async (event: CalendarEvent, scope:RecurringScope='all', start?:Date) => {
+    const master=events.find(e=>e.id===event.id && e.calendarId===event.calendarId && !e.recurrenceId);
+    if(event.url && !master) throw new Error('Moving server events between calendars is not supported.');
+    if(master?.rrule && scope==='single' && start) {
+      await commitEvent(editInstance(master,start,event));
+    } else {
+      await commitEvent(event);
+    }
+  },[events,commitEvent]);
 
-          setEvents((prev) =>
-            prev.map((e) => (e.id === savedParent.id ? savedParent : e)).concat(savedDetached)
-          );
-          return;
-        }
-      }
-
-      let finalEvent: CalendarEvent = { ...updatedEvent, updatedAt: new Date().toISOString() };
-      if (davConfig.mode === 'dav' && cal?.url) {
-        finalEvent = await saveDavEvent(davConfig, cal, finalEvent);
-      }
-
-      setEvents((prev) => {
-        const exists = prev.some((e) => e.id === finalEvent.id);
-        return exists ? prev.map((e) => (e.id === finalEvent.id ? finalEvent : e)) : [...prev, finalEvent];
-      });
-    },
-    [calendars, davConfig, events]
-  );
-
-  const deleteEvent = useCallback(
-    async (event: CalendarEvent, scope: RecurringScope = 'all', occurrenceStart?: Date) => {
-      const cal = calendars.find((c) => c.id === event.calendarId);
-      if (scope === 'single' && event.rrule && occurrenceStart) {
-        const updatedParent: CalendarEvent = {
-          ...event,
-          exdates: [...(event.exdates || []), occurrenceStart.toISOString()],
-        };
-        let savedParent = updatedParent;
-        if (davConfig.mode === 'dav' && cal?.url) {
-          savedParent = await saveDavEvent(davConfig, cal, updatedParent);
-        }
-        setEvents((prev) => prev.map((e) => (e.id === savedParent.id ? savedParent : e)));
-        return;
-      }
-
-      if (davConfig.mode === 'dav' && event.url) {
-        await deleteDavResource(davConfig, event.url, event.etag);
-      }
-      setEvents((prev) => prev.filter((e) => e.id !== event.id));
-    },
-    [calendars, davConfig]
-  );
+  const deleteEvent = useCallback(async (event:CalendarEvent, scope:RecurringScope='all', start?:Date)=>{
+    const master=events.find(e=>e.id===event.id && e.calendarId===event.calendarId && !e.recurrenceId);
+    if(event.recurrenceId || (scope==='single' && start)) {
+      if(!master?.rrule) throw new Error('Cannot identify the original series.');
+      await commitEvent(editInstance(master,event.recurrenceId ? new Date(event.recurrenceId) : start!));
+      return;
+    }
+    if(isSyncing) throw new Error('Wait for sync to finish.');
+    if(davConfig.mode==='dav' && (!navigator.onLine || !davConfig.password || pending(davConfig).length))
+      enqueue(davConfig,{kind:'calendar',item:event,remove:true});
+    else if(davConfig.mode==='dav' && event.url) await deleteDavResource(davConfig,event.url,event.etag);
+    setEvents(prev=>prev.filter(e=>e.id!==event.id || e.calendarId!==event.calendarId));
+  },[events,commitEvent,davConfig,isSyncing]);
 
   const saveContact = useCallback(
     async (contact: Contact) => {
-      const book = addressBooks.find((b) => b.id === contact.addressBookId) || addressBooks[0];
+      const book = addressBooks.find((b) => b.id === contact.addressBookId);
+      if(davConfig.mode==='dav' && !book?.url) throw new Error('Choose a server address book.');
       let finalContact: Contact = { ...contact, updatedAt: new Date().toISOString() };
-      if (davConfig.mode === 'dav' && book?.url) {
+      if(isSyncing) throw new Error('Wait for sync to finish.');
+      if(davConfig.mode==='dav' && (!navigator.onLine || !davConfig.password || pending(davConfig).length))
+        enqueue(davConfig,{kind:'contacts',item:finalContact});
+      else if (davConfig.mode === 'dav' && book?.url) {
         finalContact = await saveDavContact(davConfig, book, finalContact);
       }
       setContacts((prev) => {
-        const exists = prev.some((c) => c.id === finalContact.id);
+        const exists = prev.some((c) => c.id === finalContact.id && c.addressBookId === finalContact.addressBookId);
         return exists
-          ? prev.map((c) => (c.id === finalContact.id ? finalContact : c))
+          ? prev.map((c) => (c.id === finalContact.id && c.addressBookId === finalContact.addressBookId ? finalContact : c))
           : [...prev, finalContact];
       });
     },
-    [addressBooks, davConfig]
+    [addressBooks, davConfig,isSyncing]
   );
 
   const deleteContact = useCallback(
     async (contact: Contact) => {
-      if (davConfig.mode === 'dav' && contact.url) {
+      if(isSyncing) throw new Error('Wait for sync to finish.');
+      if(davConfig.mode==='dav' && (!navigator.onLine || !davConfig.password || pending(davConfig).length))
+        enqueue(davConfig,{kind:'contacts',item:contact,remove:true});
+      else if (davConfig.mode === 'dav' && contact.url) {
         await deleteDavResource(davConfig, contact.url, contact.etag);
       }
-      setContacts((prev) => prev.filter((c) => c.id !== contact.id));
+      setContacts((prev) => prev.filter((c) => c.id !== contact.id || c.addressBookId !== contact.addressBookId));
     },
-    [davConfig]
+    [davConfig,isSyncing]
   );
 
   const importContacts = useCallback(
@@ -395,7 +395,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const importEvents = useCallback(
     async (newEvents: CalendarEvent[]) => {
-      for (const e of newEvents) {
+      for (const e of newEvents.filter(e=>!e.recurrenceId)) {
         await saveEvent(e, 'all');
       }
     },
@@ -476,7 +476,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     ]
   );
 
-  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+  return <AppContext.Provider value={value}> {storageFailed && <div role="alert">Browser storage unavailable. Export changes before closing this tab.</div>}{children}</AppContext.Provider>;
 };
 
 export function useApp(): AppContextValue {
