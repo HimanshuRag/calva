@@ -72,8 +72,8 @@ export const MonthView: React.FC<MonthViewProps> = ({ onSelectSlot, onSelectOccu
     if (!raw) return;
 
     try {
-      const payload = JSON.parse(raw) as { eventId: string; occurrenceStartMs: number };
-      const evt = events.find((ev) => ev.id === payload.eventId);
+      const payload = JSON.parse(raw) as { eventId: string; calendarId:string; recurrenceId?:string; occurrenceStartMs: number };
+      const evt = events.find((ev) => ev.id === payload.eventId && ev.calendarId===payload.calendarId && ev.recurrenceId===payload.recurrenceId);
       if (!evt) return;
 
       const origStart = new Date(payload.occurrenceStartMs);
@@ -95,8 +95,8 @@ export const MonthView: React.FC<MonthViewProps> = ({ onSelectSlot, onSelectOccu
         evt.rrule ? 'single' : 'all',
         origStart
       );
-    } catch {
-      // Ignore malformed drag payload
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : "Could not move event.");
     }
   };
 
@@ -167,7 +167,7 @@ export const MonthView: React.FC<MonthViewProps> = ({ onSelectSlot, onSelectOccu
                         e.dataTransfer.setData(
                           'application/calva-event',
                           JSON.stringify({
-                            eventId: occ.event.id,
+                            eventId: occ.event.id, calendarId:occ.event.calendarId, recurrenceId:occ.event.recurrenceId,
                             occurrenceStartMs: occ.start.getTime(),
                           })
                         );

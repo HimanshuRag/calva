@@ -145,14 +145,16 @@ export const EventModal: React.FC<EventModalProps> = ({
     if (recurEnabled) {
       rrule = {
         freq,
+        ...(initialEvent?.rrule?.freq===freq ? {byMonth:initialEvent.rrule.byMonth,bySetPos:initialEvent.rrule.bySetPos,byMonthDay:initialEvent.rrule.byMonthDay}:{}),
         interval: Math.max(1, interval),
-        byDay: freq === 'WEEKLY' && byDay.length > 0 ? byDay : undefined,
+        byDay: byDay.length && (freq==='WEEKLY' || freq===initialEvent?.rrule?.freq) ? byDay : undefined,
         count: endType === 'count' ? Math.max(1, count) : undefined,
         until: endType === 'until' && until ? new Date(`${until}T23:59:59`).toISOString() : undefined,
       };
     }
 
     return {
+      ...initialEvent,
       id: initialEvent?.id || `evt-${crypto.randomUUID()}`,
       calendarId,
       title: title.trim() || '(No title)',
@@ -172,8 +174,26 @@ export const EventModal: React.FC<EventModalProps> = ({
     setSaving(true);
     try {
       const evt = buildEventObject();
+      if (scope==='all' && initialEvent?.rrule && occurrenceStart) {
+        const delta = new Date(evt.start).getTime()-occurrenceStart.getTime();
+        const duration = new Date(evt.end).getTime()-new Date(evt.start).getTime();
+        const base = new Date(initialEvent.start).getTime()+delta;
+        evt.start=new Date(base).toISOString();
+        evt.end=new Date(base+duration).toISOString();
+      }
+      if(initialEvent?.rrule?.until && evt.rrule?.until && until===toLocalDateInput(new Date(initialEvent.rrule.until))) {
+        evt.rrule.until=initialEvent.rrule.until;
+      }
+      if(initialEvent && !evt.allDay && !initialEvent.allDay) {
+        for(const field of ['start','end'] as const) {
+          const prev=new Date(initialEvent[field]);
+          if(Math.floor(prev.getTime()/60000)===Math.floor(new Date(evt[field]).getTime()/60000)) evt[field]=initialEvent[field];
+        }
+      }
       await saveEvent(evt, scope, occurrenceStart);
       onClose();
+    } catch(err) {
+      window.alert(err instanceof Error ? err.message : 'Change could not be saved.');
     } finally {
       setSaving(false);
     }
@@ -185,6 +205,8 @@ export const EventModal: React.FC<EventModalProps> = ({
     try {
       await deleteEvent(initialEvent, scope, occurrenceStart);
       onClose();
+    } catch(err) {
+      window.alert(err instanceof Error ? err.message : 'Change could not be saved.');
     } finally {
       setSaving(false);
     }
@@ -205,7 +227,7 @@ export const EventModal: React.FC<EventModalProps> = ({
       setPendingAction('delete');
       return;
     }
-    await executeDelete('all');
+    if(window.confirm('Delete this event?')) await executeDelete('all');
   };
 
   const toggleWeekday = (code: string) => {
@@ -288,6 +310,7 @@ export const EventModal: React.FC<EventModalProps> = ({
               <div className="flex items-center gap-2">
                 <Calendar className="h-4 w-4 text-slate-400" />
                 <select
+                  disabled={Boolean(initialEvent)}
                   value={calendarId}
                   onChange={(e) => setCalendarId(e.target.value)}
                   className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm text-slate-700 outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
