@@ -1,0 +1,34 @@
+name: Calva checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        timezone: [Europe/London, Asia/Kolkata, America/New_York]
+    env:
+      TZ: ${{ matrix.timezone }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - if: matrix.timezone == 'Europe/London'
+        run: docker build -t calva:check .
+      - if: matrix.timezone == 'Europe/London'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - if: matrix.timezone == 'Europe/London'
+        run: |
+          python -m pip install playwright
+          python -m playwright install --with-deps chromium
+          python tests/browser.py
