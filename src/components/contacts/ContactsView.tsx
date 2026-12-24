@@ -1,3 +1,4 @@
+import {possibleDuplicates,contactKeys,preview} from '../../lib/importPreview';
 import React, { useMemo, useRef, useState } from 'react';
 import {
   Building2,
@@ -57,12 +58,14 @@ export const ContactsView: React.FC = () => {
     return Array.from(set).sort();
   }, [contacts]);
 
+  const duplicates=useMemo(()=>possibleDuplicates(contacts),[contacts]);
   const filteredContacts = useMemo(() => {
     const q = query.trim().toLowerCase();
     return contacts
       .filter((c) => {
         if (selectedGroup === 'FAVORITES' && !c.favorite) return false;
-        if (selectedGroup !== 'ALL' && selectedGroup !== 'FAVORITES' && !c.groups.includes(selectedGroup)) {
+        if (selectedGroup==='DUPLICATES' && !duplicates.has(c)) return false;
+        if (selectedGroup !== 'DUPLICATES' && selectedGroup !== 'ALL' && selectedGroup !== 'FAVORITES' && !c.groups.includes(selectedGroup)) {
           return false;
         }
         if (!q) return true;
@@ -74,7 +77,7 @@ export const ContactsView: React.FC = () => {
         );
       })
       .sort((a, b) => a.fullName.localeCompare(b.fullName));
-  }, [contacts, query, selectedGroup]);
+  }, [contacts, query, selectedGroup, duplicates]);
 
   const activeContact =
     filteredContacts.find((c) => c.id === selectedId) || filteredContacts[0] || null;
@@ -101,9 +104,14 @@ export const ContactsView: React.FC = () => {
     if (!file) return;
     const text = await file.text();
     const parsed = parseVCards(text, addressBooks[0]?.id || 'default-ab');
-    if (parsed.length > 0) {
-      await importContacts(parsed);
-      setSelectedId(parsed[0].id);
+    const fresh=preview(contacts,parsed,contactKeys);
+    const summary=fresh.length+' new contacts. '+(parsed.length-fresh.length)+' possible duplicates skipped (ID, email or phone).';
+    if(!fresh.length) window.alert(summary);
+    else if(window.confirm(summary+' Import into '+(addressBooks[0]?.name || 'local contacts')+'?')) {
+      try {
+        await importContacts(fresh);
+        setSelectedId(fresh[0].id);
+      } catch(err) { window.alert(err instanceof Error ? err.message : 'Import interrupted.'); }
     }
     e.target.value = '';
   };
@@ -176,9 +184,9 @@ export const ContactsView: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap gap-1.5">
-            {['ALL', 'FAVORITES', ...allGroups].map((grp) => {
+            {['ALL', 'FAVORITES', 'DUPLICATES', ...allGroups].map((grp) => {
               const active = selectedGroup === grp;
-              const label = grp === 'ALL' ? 'All' : grp === 'FAVORITES' ? 'Favorites' : grp;
+              const label = grp === 'ALL' ? 'All' : grp === 'FAVORITES' ? 'Favorites' : grp==='DUPLICATES' ? 'Possible duplicates ('+duplicates.size+')' : grp;
               return (
                 <button
                   key={grp}
@@ -272,7 +280,7 @@ export const ContactsView: React.FC = () => {
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => saveContact({ ...activeContact, favorite: !activeContact.favorite })}
+                  onClick={() => saveContact({ ...activeContact, favorite: !activeContact.favorite }).catch(err=>window.alert(err.message))}
                   className="rounded-xl border border-slate-200 p-2 text-slate-500 hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
                   title="Toggle favorite"
                 >
@@ -295,7 +303,7 @@ export const ContactsView: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => deleteContact(activeContact)}
+                  onClick={() => { if(window.confirm('Delete '+activeContact.fullName+'?')) deleteContact(activeContact).catch(err=>window.alert(err.message)); }}
                   className="rounded-xl border border-slate-200 p-2 text-rose-600 hover:bg-rose-50 dark:border-slate-700 dark:text-rose-400 dark:hover:bg-rose-950/40"
                   title="Delete contact"
                 >
@@ -416,7 +424,8 @@ export const ContactsView: React.FC = () => {
           contact={editingContact}
           onClose={() => setIsModalOpen(false)}
           onSave={async (c) => {
-            await saveContact(c);
+            try { await saveContact(c); }
+            catch(err) { window.alert(err instanceof Error ? err.message : 'Could not save contact.'); return; }
             setSelectedId(c.id);
             setIsModalOpen(false);
           }}
@@ -457,8 +466,8 @@ const ContactFormModal: React.FC<ContactFormModalProps> = ({ contact, onClose, o
     await onSave({
       ...contact,
       fullName: fullName.trim() || 'Unnamed Contact',
-      firstName: parts[0] || '',
-      lastName: parts.slice(1).join(' ') || '',
+      firstName: fullName===contact.fullName ? contact.firstName : parts[0] || '',
+      lastName: fullName===contact.fullName ? contact.lastName : parts.slice(1).join(' ') || '',
       organization: organization.trim() || undefined,
       title: title.trim() || undefined,
       emails: emails.filter((em) => em.value.trim()),
