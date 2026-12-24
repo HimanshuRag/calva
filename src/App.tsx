@@ -1,3 +1,4 @@
+import {pending} from './lib/outbox';
 import React, { useMemo, useState } from 'react';
 import {
   addDays,
@@ -48,8 +49,16 @@ const CalvaShell: React.FC = () => {
     accent,
     davConfig,
     isSyncing,
-    syncNow,
+    syncNow, syncError, isOnline,
   } = useApp();
+  const [count,setCount]=useState(0);
+  React.useEffect(()=>{
+    const refresh=()=>setCount(davConfig.mode==='dav'?pending(davConfig).length:0);
+    refresh();
+    window.addEventListener('calva-pending',refresh);
+    window.addEventListener('storage',refresh);
+    return ()=>{window.removeEventListener('calva-pending',refresh);window.removeEventListener('storage',refresh);};
+  },[davConfig]);
   const accentStyle = ACCENT_CLASSES[accent];
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -95,6 +104,24 @@ const CalvaShell: React.FC = () => {
     setEventModalOpen(true);
   };
 
+  React.useEffect(()=>{
+    const shortcut=(e:KeyboardEvent)=>{
+      if (section!=='calendar' || settingsOpen || eventModalOpen || sidebarOpen ||
+          e.ctrlKey || e.metaKey || e.altKey || e.repeat || e.isComposing ||
+          (e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.closest('input,textarea,select,[role=dialog]')))) return;
+      const key=e.key.toLowerCase();
+      const modes:Record<string,CalendarViewMode>={m:'month',w:'week',d:'day',a:'agenda'};
+      if(key in modes) setViewMode(modes[key]);
+      else if(key==='t') setCurrentDate(new Date());
+      else if(key==='c') openNewEvent(currentDate);
+      else if(key==='/') document.querySelector<HTMLInputElement>('#event-filter')?.focus();
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener('keydown',shortcut);
+    return ()=>window.removeEventListener('keydown',shortcut);
+  });
+
   const toggleDarkQuick = () => {
     const isCurrentlyDark = document.documentElement.classList.contains('dark');
     setTheme(isCurrentlyDark ? 'light' : 'dark');
@@ -102,6 +129,10 @@ const CalvaShell: React.FC = () => {
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+      {davConfig.mode==='dav' && !davConfig.password && <button className="bg-amber-100 py-2 text-sm text-amber-950" onClick={()=>setSettingsOpen(true)}>Viewing cached data · Reconnect to sync</button>}
+      {count>0 && <button className="bg-indigo-50 text-indigo-900 py-2 text-sm" onClick={()=>setSettingsOpen(true)}>
+        {count} pending {count===1?'change':'changes'} · {syncError || (isOnline?'Review in Settings':'Offline')}
+      </button>}
       {/* Top Navbar */}
       <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 sm:px-4 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center gap-2 sm:gap-3">
@@ -194,7 +225,7 @@ const CalvaShell: React.FC = () => {
                 <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
                 <input
                   type="text"
-                  placeholder="Filter events..."
+                  id="event-filter" placeholder="Filter events... ( / )"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   className="w-44 rounded-lg border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-2.5 text-xs outline-none focus:border-indigo-500 focus:bg-white dark:border-slate-700 dark:bg-slate-800"
@@ -223,7 +254,7 @@ const CalvaShell: React.FC = () => {
           {davConfig.mode === 'dav' && (
             <button
               type="button"
-              onClick={() => syncNow()}
+              onClick={() => davConfig.password ? syncNow().catch(err=>window.alert(err.message)) : setSettingsOpen(true)}
               disabled={isSyncing}
               title="Sync CalDAV/CardDAV"
               className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
